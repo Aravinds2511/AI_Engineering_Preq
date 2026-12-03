@@ -1,10 +1,20 @@
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlmodel import Session, select
 
+from ai_engineer_project.ai import (
+    DocumentExtraction,
+    LLMClient,
+    LLMClientError,
+    LLMConnectionError,
+    LLMRateLimitError,
+    LLMResponse,
+    LLMTimeoutError,
+)
+from ai_engineer_project.ai.schemas import AIGenerateRequest
 from ai_engineer_project.database import get_session
 from ai_engineer_project.models import (
     Document,
@@ -171,3 +181,69 @@ CurrentUserDep = Annotated[User, Depends(get_current_user)]
 @app.get("/users/me", response_model=UserRead)
 def read_current_user(current_user: CurrentUserDep):
     return current_user
+
+
+def get_llm_client() -> LLMClient:
+    """Initialize the configured LLM gateway client from environment settings."""
+    return LLMClient()
+
+
+LLMClientDep = Annotated[LLMClient, Depends(get_llm_client)]
+
+
+def _raise_ai_http_error(exc: LLMClientError) -> NoReturn:
+    """Translate controlled LLMClientError subclasses into HTTP status codes."""
+    if isinstance(exc, LLMTimeoutError):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, LLMRateLimitError):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, LLMConnectionError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=str(exc),
+    ) from exc
+
+
+@app.post("/ai/generate", response_model=LLMResponse)
+def generate_ai_response(
+    request: AIGenerateRequest,
+    llm_client: LLMClientDep,
+) -> LLMResponse:
+    """Send a prompt through the configured LLM provider without hardcoding providers."""
+    try:
+        temperature = 0.7 if request.temperature is None else request.temperature
+        return llm_client.generate(
+            prompt=request.prompt,
+            system_prompt=request.system_prompt,
+            temperature=temperature,
+        )
+    except LLMClientError as exc:
+        _raise_ai_http_error(exc)
+
+
+@app.post("/ai/extract", response_model=DocumentExtraction)
+def extract_document_data(
+    request: AIGenerateRequest,
+    llm_client: LLMClientDep,
+) -> DocumentExtraction:
+    """Extract structured document fields through the configured LLM provider."""
+    try:
+        temperature = 0.0 if request.temperature is None else request.temperature
+        return llm_client.generate_structured(
+            prompt=request.prompt,
+            response_schema=DocumentExtraction,
+            system_prompt=request.system_prompt,
+            temperature=temperature,
+        )
+    except LLMClientError as exc:
+        _raise_ai_http_error(exc)

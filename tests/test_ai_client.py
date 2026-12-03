@@ -31,6 +31,22 @@ from ai_engineer_project.ai import (
 )
 
 
+@pytest.fixture(autouse=True)
+def clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests isolated from LLM_* / PRIMARY_PROVIDER / FALLBACK_PROVIDER env vars."""
+    for var in (
+        "PRIMARY_PROVIDER",
+        "FALLBACK_PROVIDER",
+        "LLM_PROVIDER",
+        "LLM_FALLBACK_PROVIDER",
+        "LLM_API_KEY",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "LLM_TIMEOUT_SECONDS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
 def test_config_loads_from_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify LLMConfig loads provider, model, and API key from a .env file."""
     monkeypatch.delenv("LLM_API_KEY", raising=False)
@@ -85,12 +101,14 @@ def test_send_message_returns_expected_response(monkeypatch: pytest.MonkeyPatch)
     mock_openai_instance.chat.completions.create = mock_create
     mock_openai_cls = MagicMock(return_value=mock_openai_instance)
 
-    monkeypatch.setattr("ai_engineer_project.ai.client.OpenAI", mock_openai_cls)
+    monkeypatch.setattr("ai_engineer_project.ai.providers.openai.OpenAI", mock_openai_cls)
 
     config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
         provider="openai",
         api_key="test-key",
         model="gpt-4o-mini",
+        base_url=None,
     )
     client = LLMClient(config=config)
     result = client.send_message(
@@ -125,11 +143,17 @@ def test_send_message_handles_provider_error(monkeypatch: pytest.MonkeyPatch) ->
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create.side_effect = OpenAIError("API failure")
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMClientError, match="LLM request failed"):
@@ -153,11 +177,17 @@ def test_generate_structured_returns_validated_model(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     result = client.generate_structured(
@@ -209,11 +239,17 @@ def test_generate_structured_repairs_on_single_retry(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
     result = client.generate_structured("Extract", response_schema=DocumentExtraction)
 
@@ -241,11 +277,17 @@ def test_generate_structured_invalid_json_raises_error(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMClientError, match="failed after 1 repair retry"):
@@ -270,11 +312,17 @@ def test_generate_structured_schema_validation_error_raises_error(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMClientError, match="failed after 1 repair retry"):
@@ -316,11 +364,17 @@ def test_generate_structured_missing_required_field_retries_once_and_stops(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMClientError, match="failed DocumentExtraction validation"):
@@ -357,11 +411,17 @@ def test_stream_message_yields_chunks_as_they_arrive(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     stream = client.stream_message(
@@ -402,11 +462,17 @@ def test_stream_message_handles_provider_error(monkeypatch: pytest.MonkeyPatch) 
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create.return_value = failing_stream()
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     stream = client.stream_message("Hello")
@@ -425,11 +491,17 @@ def test_send_message_timeout_raises_controlled_error(
         request=dummy_request
     )
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMTimeoutError, match="timed out after 30.0 seconds") as exc_info:
@@ -446,11 +518,17 @@ def test_send_message_custom_timeout_override(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create = mock_create
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMTimeoutError, match="timed out after 5.0 seconds"):
@@ -472,12 +550,14 @@ def test_stream_message_timeout_raises_controlled_error(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create.return_value = timing_out_stream()
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
     config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
         provider="openai",
+        fallback_provider=None,
         api_key="test-key",
         model="gpt-4o-mini",
         timeout_seconds=12.0,
@@ -496,8 +576,14 @@ def test_invalid_timeout_seconds_raises_value_error(
     bad_timeout: float,
 ) -> None:
     """Verify non-positive per-request timeout_seconds is rejected."""
-    monkeypatch.setattr("ai_engineer_project.ai.client.OpenAI", MagicMock())
-    config = LLMConfig(provider="openai", api_key="test-key", model="gpt-4o-mini")
+    monkeypatch.setattr("ai_engineer_project.ai.providers.openai.OpenAI", MagicMock())
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(ValueError, match="greater than 0"):
@@ -522,7 +608,9 @@ def test_hanging_http_request_cancels_at_timeout() -> None:
 
     try:
         config = LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
             provider="openai",
+            fallback_provider=None,
             api_key="test-key",
             model="gpt-4o-mini",
             base_url=f"http://127.0.0.1:{port}/v1",
@@ -530,7 +618,7 @@ def test_hanging_http_request_cancels_at_timeout() -> None:
         )
         client = LLMClient(config=config)
         # Disable SDK retries so we measure a single request timeout cleanly.
-        client._client = client._client.with_options(max_retries=0)
+        client._provider._client = client._provider._client.with_options(max_retries=0)  # type: ignore[attr-defined]
 
         start = time.monotonic()
         with pytest.raises(LLMTimeoutError, match="timed out after 0.1 seconds"):
@@ -594,11 +682,17 @@ def test_provider_errors_are_mapped_safely(
     mock_openai_instance = MagicMock()
     mock_openai_instance.chat.completions.create.side_effect = sdk_error_factory(dummy_request)
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="sk-secret-123", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="sk-secret-123",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(expected_exc) as exc_info:
@@ -622,13 +716,458 @@ def test_stream_message_maps_rate_limit_error(monkeypatch: pytest.MonkeyPatch) -
         body=None,
     )
     monkeypatch.setattr(
-        "ai_engineer_project.ai.client.OpenAI",
+        "ai_engineer_project.ai.providers.openai.OpenAI",
         MagicMock(return_value=mock_openai_instance),
     )
 
-    config = LLMConfig(provider="openai", api_key="sk-secret-123", model="gpt-4o-mini")
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="sk-secret-123",
+        model="gpt-4o-mini",
+    )
     client = LLMClient(config=config)
 
     with pytest.raises(LLMRateLimitError) as exc_info:
         next(client.stream_message("Hello"))
     assert "sk-secret-123" not in str(exc_info.value)
+
+
+def test_default_config_uses_ollama_primary_and_mock_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify default LLMConfig selects ollama as primary and mock as fallback."""
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_PROVIDER", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+
+    config = LLMConfig(_env_file=None, api_key="ollama")  # type: ignore[call-arg]
+    assert config.provider == "ollama"
+    assert config.fallback_provider == "mock"
+    assert config.model == "llama3.2:3b"
+
+
+def test_ollama_provider_generate_structured_and_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify OllamaProvider implements generate, generate_structured, and stream."""
+    def fake_post(self, url: str, json: dict, headers: dict):
+        request = httpx.Request("POST", url)
+        if json.get("format"):
+            content = (
+                '{"document_type": "receipt", "company": "Cafe", '
+                '"total": 12.5, "currency": "eur"}'
+            )
+        else:
+            content = "Hello from Ollama!"
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "model": "llama3.2:3b",
+                "message": {"role": "assistant", "content": content},
+                "prompt_eval_count": 10,
+                "eval_count": 5,
+            },
+        )
+
+    class FakeStreamResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_lines(self):
+            yield '{"message": {"content": "Ollama "}, "done": false}'
+            yield '{"message": {"content": "streams "}, "done": false}'
+            yield '{"message": {"content": "fast."}, "done": false}'
+            yield '{"done": true}'
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    monkeypatch.setattr(
+        httpx.Client,
+        "stream",
+        lambda self, method, url, json, headers: FakeStreamResponse(),
+    )
+
+    config = LLMConfig(
+        provider="ollama",
+        fallback_provider=None,
+        api_key="ollama",
+        model="llama3.2:3b",
+    )
+    client = LLMClient(config=config)
+
+    gen_resp = client.generate("Hi")
+    assert gen_resp.content == "Hello from Ollama!"
+    assert gen_resp.model == "llama3.2:3b"
+    assert gen_resp.prompt_tokens == 10
+    assert gen_resp.completion_tokens == 5
+
+    struct_resp = client.generate_structured("Extract", response_schema=DocumentExtraction)
+    assert isinstance(struct_resp, DocumentExtraction)
+    assert struct_resp.company == "Cafe"
+    assert struct_resp.currency == "EUR"
+
+    chunks = list(client.stream("Stream this"))
+    assert chunks == ["Ollama ", "streams ", "fast."]
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_exc"),
+    [
+        (lambda req: httpx.ConnectError("Connection refused", request=req), LLMConnectionError),
+        (lambda req: httpx.ReadTimeout("Timed out", request=req), LLMTimeoutError),
+        (
+            lambda req: httpx.HTTPStatusError(
+                "429", request=req, response=httpx.Response(429, request=req)
+            ),
+                LLMRateLimitError,
+        ),
+        (
+            lambda req: httpx.HTTPStatusError(
+                "401", request=req, response=httpx.Response(401, request=req)
+            ),
+            LLMAuthenticationError,
+        ),
+        (
+            lambda req: httpx.HTTPStatusError(
+                "500", request=req, response=httpx.Response(500, request=req)
+            ),
+            LLMProviderError,
+        ),
+    ],
+)
+def test_ollama_provider_error_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+    exc_factory,
+    expected_exc: type[LLMProviderError],
+) -> None:
+    """Verify OllamaProvider maps network, timeout, and HTTP errors safely."""
+    def failing_post(self, url: str, json: dict, headers: dict):
+        raise exc_factory(httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.Client, "post", failing_post)
+
+    config = LLMConfig(
+        provider="ollama",
+        fallback_provider=None,
+        api_key="ollama",
+        model="llama3.2:3b",
+    )
+    client = LLMClient(config=config)
+
+    with pytest.raises(expected_exc):
+        client.generate("Hi")
+
+
+def test_ollama_primary_falls_back_to_mock_on_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify LLMClient falls back to MockProvider when Ollama fails."""
+    def failing_post(self, url: str, json: dict, headers: dict):
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("POST", url))
+
+    def failing_stream(self, method: str, url: str, json: dict, headers: dict):
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.Client, "post", failing_post)
+    monkeypatch.setattr(httpx.Client, "stream", failing_stream)
+
+    config = LLMConfig(_env_file=None, api_key="ollama")  # type: ignore[call-arg]
+    client = LLMClient(config=config)
+
+    gen_resp = client.generate("Hello")
+    assert gen_resp.model == "mock"
+    assert gen_resp.content == "[mock] Hello"
+
+    struct_resp = client.generate_structured("Extract", response_schema=DocumentExtraction)
+    assert isinstance(struct_resp, DocumentExtraction)
+    assert struct_resp.currency == "USD"
+
+    chunks = list(client.stream("Hello"))
+    assert "".join(chunks) == "[mock] fallback response."
+
+
+def test_config_loads_primary_and_fallback_provider_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify PRIMARY_PROVIDER and FALLBACK_PROVIDER are loaded from .env."""
+    for var in (
+        "PRIMARY_PROVIDER",
+        "FALLBACK_PROVIDER",
+        "LLM_PROVIDER",
+        "LLM_FALLBACK_PROVIDER",
+        "LLM_API_KEY",
+        "LLM_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "PRIMARY_PROVIDER=openai\n"
+        "FALLBACK_PROVIDER=ollama\n"
+        "LLM_API_KEY=test-key\n"
+        "LLM_MODEL=gpt-4o-mini\n",
+        encoding="utf-8",
+    )
+
+    config = LLMConfig(_env_file=env_file)  # type: ignore[call-arg]
+    assert config.provider == "openai"
+    assert config.fallback_provider == "ollama"
+    assert config.model == "gpt-4o-mini"
+
+
+def test_openai_primary_falls_back_to_ollama(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify PRIMARY_PROVIDER=openai + FALLBACK_PROVIDER=ollama initializes and falls back."""
+    monkeypatch.setenv("PRIMARY_PROVIDER", "openai")
+    monkeypatch.setenv("FALLBACK_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "gpt-4o-mini")
+
+    dummy_request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = APITimeoutError(
+        request=dummy_request
+    )
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    def fake_ollama_post(self, url: str, json: dict, headers: dict):
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "model": "gpt-4o-mini",
+                "message": {"role": "assistant", "content": "Fallback from Ollama"},
+                "prompt_eval_count": 4,
+                "eval_count": 3,
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_ollama_post)
+
+    config = LLMConfig(_env_file=None)  # type: ignore[call-arg]
+    client = LLMClient(config=config)
+    resp = client.generate("Hello")
+    assert resp.content == "Fallback from Ollama"
+
+
+def test_gateway_routes_use_configured_client_without_hardcoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify FastAPI /ai/generate and /ai/extract use get_llm_client and map errors."""
+    from fastapi.testclient import TestClient
+
+    from ai_engineer_project.main import app, get_llm_client
+
+    monkeypatch.setenv("PRIMARY_PROVIDER", "mock")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+
+    config = LLMConfig(_env_file=None)  # type: ignore[call-arg]
+    app.dependency_overrides[get_llm_client] = lambda: LLMClient(config=config)
+
+    try:
+        with TestClient(app) as test_client:
+            gen_resp = test_client.post("/ai/generate", json={"prompt": "Hello gateway"})
+            assert gen_resp.status_code == 200
+            assert gen_resp.json()["content"] == "[mock] Hello gateway"
+
+            ext_resp = test_client.post("/ai/extract", json={"prompt": "Invoice $10"})
+            assert ext_resp.status_code == 200
+            assert ext_resp.json()["currency"] == "USD"
+
+            failing_client = MagicMock()
+            failing_client.generate.side_effect = LLMRateLimitError("Rate limit reached")
+            app.dependency_overrides[get_llm_client] = lambda: failing_client
+
+            err_resp = test_client.post("/ai/generate", json={"prompt": "Hello"})
+            assert err_resp.status_code == 429
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "temporary_exc_factory",
+    [
+        lambda req: httpx.ReadTimeout("Timed out", request=req),
+        lambda req: httpx.ConnectError("Network down", request=req),
+        lambda req: httpx.HTTPStatusError(
+            "500", request=req, response=httpx.Response(500, request=req)
+        ),
+        lambda req: httpx.HTTPStatusError(
+            "429", request=req, response=httpx.Response(429, request=req)
+        ),
+    ],
+)
+def test_fallback_triggers_on_temporary_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    temporary_exc_factory,
+) -> None:
+    """Verify timeouts, network errors, 500s, and 429s trigger the fallback provider."""
+    def failing_post(self, url: str, json: dict, headers: dict):
+        raise temporary_exc_factory(httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.Client, "post", failing_post)
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="ollama",
+        fallback_provider="mock",
+        api_key="ollama",
+        model="llama3.2:3b",
+    )
+    client = LLMClient(config=config)
+
+    resp = client.generate("Hello")
+    assert resp.model == "mock"
+    assert resp.content == "[mock] Hello"
+
+
+def test_fallback_does_not_trigger_on_invalid_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify HTTP 401 (invalid API key) fails immediately without calling fallback."""
+    dummy_request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = AuthenticationError(
+        "Incorrect API key",
+        response=httpx.Response(401, request=dummy_request),
+        body=None,
+    )
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider="mock",
+        api_key="bad-key",
+        model="gpt-4o-mini",
+    )
+    client = LLMClient(config=config)
+
+    mock_fallback = MagicMock()
+    client._fallback_provider = mock_fallback
+
+    with pytest.raises(LLMAuthenticationError):
+        client.generate("Hello")
+    mock_fallback.generate.assert_not_called()
+
+
+def test_fallback_does_not_trigger_on_invalid_user_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify invalid user input (e.g. non-positive timeout) does not trigger fallback."""
+    monkeypatch.setattr("ai_engineer_project.ai.providers.openai.OpenAI", MagicMock())
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider="mock",
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
+    client = LLMClient(config=config)
+
+    mock_fallback = MagicMock()
+    client._fallback_provider = mock_fallback
+
+    with pytest.raises(ValueError, match="greater than 0"):
+        client.generate("Hello", timeout_seconds=-1.0)
+    mock_fallback.generate.assert_not_called()
+
+
+def test_both_primary_and_fallback_failing_raises_controlled_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a controlled LLMProviderError is raised if both primary and fallback fail."""
+    def failing_post(self, url: str, json: dict, headers: dict):
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("POST", url))
+
+    dummy_request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = APITimeoutError(
+        request=dummy_request
+    )
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+    monkeypatch.setattr(httpx.Client, "post", failing_post)
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider="ollama",
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
+    client = LLMClient(config=config)
+
+    with pytest.raises(LLMConnectionError, match="network error"):
+        client.generate("Hello")
+
+
+@pytest.mark.parametrize(
+    ("provider", "fallback_provider"),
+    [
+        ("unknown-provider", None),
+        ("ollama", "unknown-fallback"),
+    ],
+)
+def test_invalid_provider_configuration_is_rejected(
+    provider: str,
+    fallback_provider: str | None,
+) -> None:
+    """Verify unsupported primary or fallback provider names raise ValueError."""
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider=provider,
+        fallback_provider=fallback_provider,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
+    with pytest.raises(ValueError, match="Unsupported LLM provider"):
+        LLMClient(config=config)
+
+
+def test_both_adapters_follow_same_interface(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify OpenAIProvider and OllamaProvider share BaseLLMProvider's common interface."""
+    import inspect
+
+    from ai_engineer_project.ai.providers import (
+        BaseLLMProvider,
+        OllamaProvider,
+        OpenAIProvider,
+    )
+
+    monkeypatch.setattr("ai_engineer_project.ai.providers.openai.OpenAI", MagicMock())
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
+    openai_adapter = OpenAIProvider(config)
+    ollama_adapter = OllamaProvider(config)
+
+    assert isinstance(openai_adapter, BaseLLMProvider)
+    assert isinstance(ollama_adapter, BaseLLMProvider)
+
+    for method_name in ("generate", "generate_structured", "stream"):
+        openai_sig = inspect.signature(getattr(openai_adapter, method_name))
+        ollama_sig = inspect.signature(getattr(ollama_adapter, method_name))
+        assert list(openai_sig.parameters) == list(ollama_sig.parameters)

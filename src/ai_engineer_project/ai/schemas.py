@@ -13,3 +13,11 @@ class DocumentExtraction(BaseModel):
     @classmethod
     def normalize_currency(cls, value: str) -> str:
         return value.strip().upper()
+
+
+class AIGenerateRequest(BaseModel):
+    """Request payload for provider-agnostic AI generation endpoints."""
+
+    prompt: str = Field(min_length=1, description="User prompt sent to the configured LLM")
+    system_prompt: str | None = Field(default=None, description="Optional system instruction")
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)

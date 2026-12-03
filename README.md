@@ -63,10 +63,11 @@ A production-ready **FastAPI** backend built with modern Python tooling (`uv`), 
 
 ## What We Have Implemented So Far
 
-- **FastAPI & Document CRUD API** (`src/ai_engineer_project/main.py`, `models.py`)
+- **FastAPI, Document CRUD & AI Gateway API** (`src/ai_engineer_project/main.py`, `models.py`)
   - `GET /health` endpoint verifying PostgreSQL connectivity
   - Full CRUD endpoints: `POST /documents`, `GET /documents`, `GET /documents/{id}`, `PUT /documents/{id}`, `DELETE /documents/{id}`
   - Input validation via SQLModel/Pydantic (`filename`, `file_type`, `size_bytes`, optional `description`)
+  - Provider-agnostic AI gateway endpoints: `POST /ai/generate` and `POST /ai/extract` wired via `get_llm_client` dependency and mapped to controlled HTTP errors (`429`, `502`, `503`, `504`)
 
 - **PostgreSQL & Alembic Migrations** (`src/ai_engineer_project/database.py`, `migrations/`)
   - Database engine and per-request `Session` dependency (`get_session`)
@@ -77,12 +78,14 @@ A production-ready **FastAPI** backend built with modern Python tooling (`uv`), 
   - `POST /auth/register` and `POST /auth/login` returning expiring JWT access tokens (`PyJWT`)
   - Protected `GET /users/me` endpoint validating `Authorization: Bearer <token>`
 
-- **LLM Client Wrapper & Structured Outputs** (`src/ai_engineer_project/ai/`)
-  - `config.py`: `LLMConfig` (`pydantic-settings`) loading `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, and `LLM_BASE_URL` from `.env`
-  - `schemas.py`: `DocumentExtraction` schema (`document_type`, `company`, `total >= 0`, normalized `currency`)
-  - `client.py`: `LLMClient` isolating provider SDK logic, offering `send_message()` and `generate_structured()` with JSON parsing, Pydantic validation, and **one repair retry** on invalid output
+- **Multi-Provider LLM Gateway & Structured Outputs** (`src/ai_engineer_project/ai/`)
+  - `config.py`: `LLMConfig` (`pydantic-settings`) loading `PRIMARY_PROVIDER` (default `ollama`), `FALLBACK_PROVIDER` (default `mock` for Ollama), `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, and `LLM_TIMEOUT_SECONDS` (default `30.0`) from `.env`
+  - `schemas.py`: `AIGenerateRequest` and `DocumentExtraction` (`document_type`, `company`, `total >= 0`, normalized `currency`)
+  - `providers/`: Common `BaseLLMProvider` interface (`generate()`, `generate_structured()`, `stream()`) implemented by `OllamaProvider` (native `/api/chat` via `httpx`), `OpenAIProvider` (`openai` SDK), and `MockProvider` (offline fallback)
+  - `client.py`: `LLMClient` routing requests through the configured primary provider with automatic fallback on temporary failures (timeouts, network errors, HTTP `429`/`5xx`)—never falling back on invalid API keys (`401`) or invalid user input—plus configurable per-request timeouts, streaming, and **one repair retry** on invalid structured output
+  - Controlled, user-safe exception hierarchy (`LLMClientError`, `LLMProviderError`, `LLMTimeoutError`, `LLMRateLimitError`, `LLMAuthenticationError`, `LLMConnectionError`) without exposing raw provider errors or API keys
 
 - **Docker & Automated CI/Testing** (`Dockerfile`, `docker-compose.yaml`, `.github/workflows/ci.yaml`, `tests/`)
   - Containerized API + PostgreSQL with persistent volume and health checks
   - GitHub Actions CI running `ruff` (linting), `mypy` (type checking), Alembic migrations, and `pytest`
-  - Test suites covering Document API (`tests/test_api.py`), Auth/JWT (`tests/test_auth.py`), and mocked LLM client/config (`tests/test_ai_client.py`)
+  - Test suites covering Document API (`tests/test_api.py`), Auth/JWT (`tests/test_auth.py`), and mocked LLM providers, streaming, timeouts, error mapping, fallback logic, and AI gateway routes (`tests/test_ai_client.py`)
