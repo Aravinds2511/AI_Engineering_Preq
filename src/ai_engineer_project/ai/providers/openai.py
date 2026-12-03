@@ -81,7 +81,7 @@ class OpenAIProvider(BaseLLMProvider):
         temperature: float,
         response_format: dict[str, str] | None = None,
         timeout_seconds: float | None = None,
-    ) -> tuple[str, str, int | None, int | None]:
+    ) -> tuple[str, str, int | None, int | None, int | None]:
         """Execute an OpenAI chat completion and extract normalized fields."""
         effective_timeout = self._resolve_timeout(timeout_seconds)
         kwargs: dict[str, object] = {
@@ -106,9 +106,11 @@ class OpenAIProvider(BaseLLMProvider):
         if content is None:
             raise LLMClientError("LLM returned empty message content.")
 
-        prompt_tokens = response.usage.prompt_tokens if response.usage else None
-        completion_tokens = response.usage.completion_tokens if response.usage else None
-        return content, response.model, prompt_tokens, completion_tokens
+        input_tokens = response.usage.prompt_tokens if response.usage else None
+        output_tokens = response.usage.completion_tokens if response.usage else None
+        raw_total = getattr(response.usage, "total_tokens", None) if response.usage else None
+        total_tokens = self._compute_total_tokens(input_tokens, output_tokens, raw_total)
+        return content, response.model, input_tokens, output_tokens, total_tokens
 
     def generate(
         self,
@@ -119,16 +121,18 @@ class OpenAIProvider(BaseLLMProvider):
     ) -> LLMResponse:
         """Send a prompt to OpenAI and return a normalized LLMResponse."""
         messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
-        content, model, prompt_tokens, completion_tokens = self._create_completion(
+        content, model, input_tokens, output_tokens, total_tokens = self._create_completion(
             messages=messages,
             temperature=temperature,
             timeout_seconds=timeout_seconds,
         )
         return LLMResponse(
             content=content,
+            provider="openai",
             model=model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
         )
 
     def generate_structured[T: BaseModel](
@@ -145,7 +149,7 @@ class OpenAIProvider(BaseLLMProvider):
             system_prompt=system_prompt,
         )
         messages = self._build_messages(prompt=prompt, system_prompt=combined_system)
-        content, _, _, _ = self._create_completion(
+        content, _, _, _, _ = self._create_completion(
             messages=messages,
             temperature=temperature,
             response_format={"type": "json_object"},
@@ -160,7 +164,7 @@ class OpenAIProvider(BaseLLMProvider):
                 invalid_content=content,
                 error=first_error,
             )
-            retry_content, _, _, _ = self._create_completion(
+            retry_content, _, _, _, _ = self._create_completion(
                 messages=repair_messages,
                 temperature=temperature,
                 response_format={"type": "json_object"},

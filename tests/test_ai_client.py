@@ -94,7 +94,7 @@ def test_send_message_returns_expected_response(monkeypatch: pytest.MonkeyPatch)
                 message=SimpleNamespace(content="Hello! How can I help you today?")
             )
         ],
-        usage=SimpleNamespace(prompt_tokens=12, completion_tokens=8),
+        usage=SimpleNamespace(prompt_tokens=12, completion_tokens=8, total_tokens=20),
     )
     mock_create = MagicMock(return_value=mock_completion)
     mock_openai_instance = MagicMock()
@@ -119,9 +119,11 @@ def test_send_message_returns_expected_response(monkeypatch: pytest.MonkeyPatch)
 
     assert isinstance(result, LLMResponse)
     assert result.content == "Hello! How can I help you today?"
+    assert result.provider == "openai"
     assert result.model == "gpt-4o-mini"
-    assert result.prompt_tokens == 12
-    assert result.completion_tokens == 8
+    assert result.input_tokens == 12
+    assert result.output_tokens == 8
+    assert result.total_tokens == 20
 
     mock_openai_cls.assert_called_once_with(
         api_key="test-key",
@@ -805,9 +807,11 @@ def test_ollama_provider_generate_structured_and_stream(
 
     gen_resp = client.generate("Hi")
     assert gen_resp.content == "Hello from Ollama!"
+    assert gen_resp.provider == "ollama"
     assert gen_resp.model == "llama3.2:3b"
-    assert gen_resp.prompt_tokens == 10
-    assert gen_resp.completion_tokens == 5
+    assert gen_resp.input_tokens == 10
+    assert gen_resp.output_tokens == 5
+    assert gen_resp.total_tokens == 15
 
     struct_resp = client.generate_structured("Extract", response_schema=DocumentExtraction)
     assert isinstance(struct_resp, DocumentExtraction)
@@ -1171,3 +1175,302 @@ def test_both_adapters_follow_same_interface(monkeypatch: pytest.MonkeyPatch) ->
         openai_sig = inspect.signature(getattr(openai_adapter, method_name))
         ollama_sig = inspect.signature(getattr(ollama_adapter, method_name))
         assert list(openai_sig.parameters) == list(ollama_sig.parameters)
+
+
+def test_openai_usage_handles_missing_and_computed_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify OpenAIProvider handles missing usage and computes total_tokens when omitted."""
+    without_total = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Hi"))],
+        usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+    )
+    without_usage = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Hi again"))],
+        usage=None,
+    )
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = [without_total, without_usage]
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+    )
+    client = LLMClient(config=config)
+
+    first = client.generate("One")
+    assert first.provider == "openai"
+    assert first.input_tokens == 7
+    assert first.output_tokens == 3
+    assert first.total_tokens == 10
+
+    second = client.generate("Two")
+    assert second.provider == "openai"
+    assert second.input_tokens is None
+    assert second.output_tokens is None
+    assert second.total_tokens is None
+    assert second.estimated_cost_usd is None
+
+
+def test_ollama_handles_missing_usage_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify OllamaProvider returns None token fields when provider omits usage."""
+    def fake_post(self, url: str, json: dict, headers: dict):
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "model": "llama3.2:3b",
+                "message": {"role": "assistant", "content": "No usage"},
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="ollama",
+        fallback_provider=None,
+        api_key="ollama",
+        model="llama3.2:3b",
+    )
+    client = LLMClient(config=config)
+
+    resp = client.generate("Hi")
+    assert resp.provider == "ollama"
+    assert resp.model == "llama3.2:3b"
+    assert resp.input_tokens is None
+    assert resp.output_tokens is None
+    assert resp.total_tokens is None
+    assert resp.estimated_cost_usd is None
+
+
+def test_fallback_response_reports_fallback_provider_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify fallback response reflects the provider that actually served the request."""
+    def failing_post(self, url: str, json: dict, headers: dict):
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.Client, "post", failing_post)
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="ollama",
+        fallback_provider="mock",
+        api_key="ollama",
+        model="llama3.2:3b",
+    )
+    client = LLMClient(config=config)
+
+    resp = client.generate("Hi")
+    assert resp.provider == "mock"
+    assert resp.model == "mock"
+    assert resp.input_tokens == 0
+    assert resp.output_tokens == 0
+    assert resp.total_tokens == 0
+
+
+def test_latency_tracking_uses_perf_counter_on_generate_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify start time, completion time, duration_ms, provider, and model are captured."""
+    ticks = iter([100.0, 100.25])
+    monkeypatch.setattr("ai_engineer_project.ai.client.time.perf_counter", lambda: next(ticks))
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="mock",
+        fallback_provider=None,
+        api_key="test-key",
+        model="mock",
+    )
+    client = LLMClient(config=config)
+    resp = client.generate("Measure latency")
+
+    assert resp.started_at == 100.0
+    assert resp.completed_at == 100.25
+    assert resp.duration_ms == 250.0
+    assert resp.provider == "mock"
+    assert resp.model == "mock"
+
+    assert client.last_metrics is not None
+    assert client.last_metrics.started_at == 100.0
+    assert client.last_metrics.completed_at == 100.25
+    assert client.last_metrics.duration_ms == 250.0
+    assert client.last_metrics.provider == "mock"
+    assert client.last_metrics.model == "mock"
+    assert client.last_metrics.success is True
+
+
+def test_latency_tracking_for_structured_stream_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify latency metrics are recorded for structured, streaming, and failed requests."""
+    ticks = iter([10.0, 10.1, 20.0, 20.05, 30.0, 30.2])
+    monkeypatch.setattr("ai_engineer_project.ai.client.time.perf_counter", lambda: next(ticks))
+
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="mock",
+        fallback_provider=None,
+        api_key="test-key",
+        model="mock",
+    )
+    client = LLMClient(config=config)
+
+    client.generate_structured("Extract", response_schema=DocumentExtraction)
+    assert client.last_metrics is not None
+    assert client.last_metrics.duration_ms == 100.0
+    assert client.last_metrics.provider == "mock"
+    assert client.last_metrics.success is True
+
+    list(client.stream("Stream"))
+    assert client.last_metrics.duration_ms == 50.0
+    assert client.last_metrics.provider == "mock"
+    assert client.last_metrics.success is True
+
+    def failing_post(self, url: str, json: dict, headers: dict):
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.Client, "post", failing_post)
+    ollama_client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="ollama",
+            fallback_provider=None,
+            api_key="ollama",
+            model="llama3.2:3b",
+        )
+    )
+    with pytest.raises(LLMConnectionError):
+        ollama_client.generate("Fail")
+
+    assert ollama_client.last_metrics is not None
+    assert ollama_client.last_metrics.started_at == 30.0
+    assert ollama_client.last_metrics.completed_at == 30.2
+    assert ollama_client.last_metrics.duration_ms == 200.0
+    assert ollama_client.last_metrics.provider == "ollama"
+    assert ollama_client.last_metrics.model == "llama3.2:3b"
+    assert ollama_client.last_metrics.success is False
+
+
+def test_estimated_cost_calculation_for_supported_and_unknown_models() -> None:
+    """Verify estimate_cost_usd formula and None handling for missing/unknown inputs."""
+    from ai_engineer_project.ai import ModelPricing, estimate_cost_usd
+
+    # gpt-4o-mini: $0.15 / 1M input, $0.60 / 1M output
+    # (1000 * 0.15) / 1M + (500 * 0.60) / 1M = 0.00015 + 0.00030 = 0.00045
+    assert estimate_cost_usd("gpt-4o-mini", 1000, 500) == 0.00045
+    assert estimate_cost_usd("llama3.2:3b", 1000, 500) == 0.0
+    assert estimate_cost_usd("unknown-model", 1000, 500) is None
+    assert estimate_cost_usd("gpt-4o-mini", None, 500) is None
+    assert estimate_cost_usd("gpt-4o-mini", 1000, None) is None
+
+    custom_table = {
+        "custom-model": ModelPricing(
+            input_price_per_million=1.0,
+            output_price_per_million=2.0,
+        )
+    }
+    assert estimate_cost_usd("custom-model", 500_000, 250_000, pricing_table=custom_table) == 1.0
+
+
+def test_client_captures_estimated_cost_with_configurable_pricing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify LLMClient attaches estimated_cost_usd using configurable model_pricing."""
+    from ai_engineer_project.ai import ModelPricing
+
+    mock_completion = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Hello"))],
+        usage=SimpleNamespace(prompt_tokens=200_000, completion_tokens=100_000, total_tokens=300_000),
+    )
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.return_value = mock_completion
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    # Override gpt-4o-mini pricing while preserving other defaults
+    config = LLMConfig(
+        _env_file=None,  # type: ignore[call-arg]
+        provider="openai",
+        fallback_provider=None,
+        api_key="test-key",
+        model="gpt-4o-mini",
+        model_pricing={
+            "gpt-4o-mini": ModelPricing(
+                input_price_per_million=0.50,
+                output_price_per_million=1.00,
+            )
+        },
+    )
+    client = LLMClient(config=config)
+    resp = client.generate("Hi")
+
+    # (200_000 * 0.50) / 1M + (100_000 * 1.00) / 1M = 0.10 + 0.10 = 0.20
+    assert resp.estimated_cost_usd == 0.2
+    assert client.last_metrics is not None
+    assert client.last_metrics.estimated_cost_usd == 0.2
+    assert "gpt-4o" in client.config.model_pricing
+
+
+def test_different_model_prices_are_applied_correctly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify different models apply their respective pricing rates for identical tokens."""
+    mini_completion = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Mini"))],
+        usage=SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=500_000),
+    )
+    full_completion = SimpleNamespace(
+        model="gpt-4o",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Full"))],
+        usage=SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=500_000),
+    )
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = [
+        mini_completion,
+        full_completion,
+    ]
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    mini_client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+        )
+    )
+    full_client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o",
+        )
+    )
+
+    mini_resp = mini_client.generate("Hi")
+    full_resp = full_client.generate("Hi")
+
+    # gpt-4o-mini: (1M * 0.15) / 1M + (500k * 0.60) / 1M = 0.15 + 0.30 = 0.45
+    assert mini_resp.estimated_cost_usd == 0.45
+    # gpt-4o: (1M * 2.50) / 1M + (500k * 10.00) / 1M = 2.50 + 5.00 = 7.50
+    assert full_resp.estimated_cost_usd == 7.5

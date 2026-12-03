@@ -19,9 +19,11 @@ class MockProvider(BaseLLMProvider):
         self._resolve_timeout(timeout_seconds)
         return LLMResponse(
             content=f"[mock] {prompt}",
+            provider="mock",
             model="mock",
-            prompt_tokens=0,
-            completion_tokens=0,
+            input_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
         )
 
     def generate_structured[T: BaseModel](

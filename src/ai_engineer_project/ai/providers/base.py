@@ -2,7 +2,7 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from ai_engineer_project.ai.config import LLMConfig
 
@@ -35,9 +35,33 @@ class LLMResponse(BaseModel):
     """Normalized response returned by LLM providers and LLMClient."""
 
     content: str
+    provider: str
     model: str
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    started_at: float | None = None
+    completed_at: float | None = None
+    duration_ms: float | None = None
+    estimated_cost_usd: float | None = Field(
+        default=None,
+        description="Estimated request cost in USD; actual provider billing may differ.",
+    )
+
+
+class LLMRequestMetrics(BaseModel):
+    """Latency, usage estimate, and provider metadata captured for an LLM request."""
+
+    provider: str
+    model: str
+    started_at: float
+    completed_at: float
+    duration_ms: float
+    estimated_cost_usd: float | None = Field(
+        default=None,
+        description="Estimated request cost in USD; actual provider billing may differ.",
+    )
+    success: bool = True
 
 
 class BaseLLMProvider(ABC):
@@ -53,6 +77,19 @@ class BaseLLMProvider(ABC):
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be greater than 0.")
         return timeout_seconds
+
+    @staticmethod
+    def _compute_total_tokens(
+        input_tokens: int | None,
+        output_tokens: int | None,
+        total_tokens: int | None = None,
+    ) -> int | None:
+        """Return provider total_tokens or compute it when both counts are available."""
+        if total_tokens is not None:
+            return total_tokens
+        if input_tokens is not None and output_tokens is not None:
+            return input_tokens + output_tokens
+        return None
 
     @staticmethod
     def _build_messages(

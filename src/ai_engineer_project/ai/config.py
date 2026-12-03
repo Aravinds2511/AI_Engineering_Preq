@@ -3,6 +3,8 @@ from typing import Any
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ai_engineer_project.ai.pricing import DEFAULT_MODEL_PRICING, ModelPricing
+
 
 class LLMConfig(BaseSettings):
     """Configuration for the LLM client loaded from environment variables or .env."""
@@ -28,6 +30,10 @@ class LLMConfig(BaseSettings):
     model: str = Field(default="llama3.2:3b", min_length=1)
     base_url: str | None = None
     timeout_seconds: float = Field(default=30.0, gt=0)
+    model_pricing: dict[str, ModelPricing] = Field(
+        default_factory=lambda: dict(DEFAULT_MODEL_PRICING),
+        description="Configurable per-model pricing in USD per 1M tokens.",
+    )
 
     @field_validator("base_url", "fallback_provider", mode="before")
     @classmethod
@@ -38,12 +44,14 @@ class LLMConfig(BaseSettings):
         return value
 
     def model_post_init(self, context: Any, /) -> None:
-        """Default to mock fallback when Ollama is the primary provider."""
+        """Default to mock fallback for Ollama and merge custom model pricing."""
         if (
             self.provider.lower() == "ollama"
             and "fallback_provider" not in self.model_fields_set
         ):
             self.fallback_provider = "mock"
+        if "model_pricing" in self.model_fields_set:
+            self.model_pricing = {**DEFAULT_MODEL_PRICING, **self.model_pricing}
 
     @classmethod
     def from_env(cls) -> LLMConfig:

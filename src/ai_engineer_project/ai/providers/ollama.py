@@ -73,7 +73,7 @@ class OllamaProvider(BaseLLMProvider):
         temperature: float,
         response_format: dict[str, object] | None = None,
         timeout_seconds: float | None = None,
-    ) -> tuple[str, str, int | None, int | None]:
+    ) -> tuple[str, str, int | None, int | None, int | None]:
         """Execute a non-streaming /api/chat request against Ollama."""
         effective_timeout = self._resolve_timeout(timeout_seconds)
         payload: dict[str, object] = {
@@ -105,9 +105,10 @@ class OllamaProvider(BaseLLMProvider):
             raise LLMClientError("LLM returned empty message content.")
 
         model_name = str(data.get("model") or self.config.model)
-        prompt_tokens = data.get("prompt_eval_count")
-        completion_tokens = data.get("eval_count")
-        return content, model_name, prompt_tokens, completion_tokens
+        input_tokens = data.get("prompt_eval_count")
+        output_tokens = data.get("eval_count")
+        total_tokens = self._compute_total_tokens(input_tokens, output_tokens)
+        return content, model_name, input_tokens, output_tokens, total_tokens
 
     def generate(
         self,
@@ -118,16 +119,18 @@ class OllamaProvider(BaseLLMProvider):
     ) -> LLMResponse:
         """Send a prompt to Ollama and return a normalized LLMResponse."""
         messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
-        content, model, prompt_tokens, completion_tokens = self._chat_request(
+        content, model, input_tokens, output_tokens, total_tokens = self._chat_request(
             messages=messages,
             temperature=temperature,
             timeout_seconds=timeout_seconds,
         )
         return LLMResponse(
             content=content,
+            provider="ollama",
             model=model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
         )
 
     def generate_structured[T: BaseModel](
@@ -145,7 +148,7 @@ class OllamaProvider(BaseLLMProvider):
         )
         schema_dict = response_schema.model_json_schema()
         messages = self._build_messages(prompt=prompt, system_prompt=combined_system)
-        content, _, _, _ = self._chat_request(
+        content, _, _, _, _ = self._chat_request(
             messages=messages,
             temperature=temperature,
             response_format=schema_dict,
@@ -160,7 +163,7 @@ class OllamaProvider(BaseLLMProvider):
                 invalid_content=content,
                 error=first_error,
             )
-            retry_content, _, _, _ = self._chat_request(
+            retry_content, _, _, _, _ = self._chat_request(
                 messages=repair_messages,
                 temperature=temperature,
                 response_format=schema_dict,

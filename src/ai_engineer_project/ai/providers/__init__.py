@@ -5,6 +5,7 @@ from ai_engineer_project.ai.providers.base import (
     LLMConnectionError,
     LLMProviderError,
     LLMRateLimitError,
+    LLMRequestMetrics,
     LLMResponse,
     LLMTimeoutError,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "LLMConnectionError",
     "LLMProviderError",
     "LLMRateLimitError",
+    "LLMRequestMetrics",
     "LLMResponse",
     "LLMTimeoutError",
     "MockProvider",
