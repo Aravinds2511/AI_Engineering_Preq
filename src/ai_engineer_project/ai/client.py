@@ -1,5 +1,6 @@
 import time
 from collections.abc import Iterator
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -18,6 +19,7 @@ from ai_engineer_project.ai.providers import (
     MockProvider,
     OllamaProvider,
     OpenAIProvider,
+    ToolCall,
 )
 
 __all__ = [
@@ -30,6 +32,7 @@ __all__ = [
     "LLMRequestMetrics",
     "LLMResponse",
     "LLMTimeoutError",
+    "ToolCall",
 ]
 
 _PROVIDERS: dict[str, type[BaseLLMProvider]] = {
@@ -102,6 +105,33 @@ class LLMClient:
             return "mock"
         return self.config.model
 
+    def _finalize_response(
+        self,
+        response: LLMResponse,
+        started_at: float,
+    ) -> LLMResponse:
+        estimated_cost_usd = estimate_cost_usd(
+            model=response.model,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            pricing_table=self.config.model_pricing,
+        )
+        metrics = self._record_metrics(
+            provider=response.provider,
+            model=response.model,
+            started_at=started_at,
+            success=True,
+            estimated_cost_usd=estimated_cost_usd,
+        )
+        return response.model_copy(
+            update={
+                "started_at": metrics.started_at,
+                "completed_at": metrics.completed_at,
+                "duration_ms": metrics.duration_ms,
+                "estimated_cost_usd": estimated_cost_usd,
+            }
+        )
+
     def generate(
         self,
         prompt: str,
@@ -139,27 +169,46 @@ class LLMClient:
             )
             raise
 
-        estimated_cost_usd = estimate_cost_usd(
-            model=response.model,
-            input_tokens=response.input_tokens,
-            output_tokens=response.output_tokens,
-            pricing_table=self.config.model_pricing,
-        )
-        metrics = self._record_metrics(
-            provider=response.provider,
-            model=response.model,
-            started_at=started_at,
-            success=True,
-            estimated_cost_usd=estimated_cost_usd,
-        )
-        return response.model_copy(
-            update={
-                "started_at": metrics.started_at,
-                "completed_at": metrics.completed_at,
-                "duration_ms": metrics.duration_ms,
-                "estimated_cost_usd": estimated_cost_usd,
-            }
-        )
+        return self._finalize_response(response, started_at)
+
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.0,
+        timeout_seconds: float | None = None,
+    ) -> LLMResponse:
+        """Send a multi-turn conversation with tool definitions, with fallback."""
+        started_at = time.perf_counter()
+        used_fallback = False
+        try:
+            try:
+                response = self._provider.chat_with_tools(
+                    messages=messages,
+                    tools=tools,
+                    temperature=temperature,
+                    timeout_seconds=timeout_seconds,
+                )
+            except LLMProviderError as exc:
+                if self._fallback_provider is None or not self._should_fallback(exc):
+                    raise
+                used_fallback = True
+                response = self._fallback_provider.chat_with_tools(
+                    messages=messages,
+                    tools=tools,
+                    temperature=temperature,
+                    timeout_seconds=timeout_seconds,
+                )
+        except Exception:
+            self._record_metrics(
+                provider=self._provider_name(used_fallback),
+                model=self._model_name(used_fallback),
+                started_at=started_at,
+                success=False,
+            )
+            raise
+
+        return self._finalize_response(response, started_at)
 
     def generate_structured[T: BaseModel](
         self,

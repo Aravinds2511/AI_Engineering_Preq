@@ -1,6 +1,7 @@
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
+from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -31,6 +32,14 @@ class LLMConnectionError(LLMProviderError):
     """Raised when a network failure prevents reaching the LLM provider."""
 
 
+class ToolCall(BaseModel):
+    """Normalized tool invocation requested by an LLM."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any] | str
+
+
 class LLMResponse(BaseModel):
     """Normalized response returned by LLM providers and LLMClient."""
 
@@ -47,6 +56,7 @@ class LLMResponse(BaseModel):
         default=None,
         description="Estimated request cost in USD; actual provider billing may differ.",
     )
+    tool_calls: list[ToolCall] = Field(default_factory=list)
 
 
 class LLMRequestMetrics(BaseModel):
@@ -183,3 +193,13 @@ class BaseLLMProvider(ABC):
         timeout_seconds: float | None = None,
     ) -> Iterator[str]:
         """Stream response text chunks as they arrive."""
+
+    @abstractmethod
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.0,
+        timeout_seconds: float | None = None,
+    ) -> LLMResponse:
+        """Send a multi-turn conversation with tool definitions to the provider."""

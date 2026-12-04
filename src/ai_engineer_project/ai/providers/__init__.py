@@ -8,6 +8,7 @@ from ai_engineer_project.ai.providers.base import (
     LLMRequestMetrics,
     LLMResponse,
     LLMTimeoutError,
+    ToolCall,
 )
 from ai_engineer_project.ai.providers.mock import MockProvider
 from ai_engineer_project.ai.providers.ollama import OllamaProvider
@@ -26,4 +27,5 @@ __all__ = [
     "MockProvider",
     "OllamaProvider",
     "OpenAIProvider",
+    "ToolCall",
 ]

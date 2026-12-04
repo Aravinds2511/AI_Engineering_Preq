@@ -1,5 +1,6 @@
+import json
 from collections.abc import Iterator
-from typing import cast
+from typing import Any, cast
 
 from openai import (
     APIConnectionError,
@@ -24,6 +25,7 @@ from ai_engineer_project.ai.providers.base import (
     LLMRateLimitError,
     LLMResponse,
     LLMTimeoutError,
+    ToolCall,
 )
 
 
@@ -211,3 +213,74 @@ class OpenAIProvider(BaseLLMProvider):
                     yield content
         except (OpenAIError, TimeoutError) as exc:
             raise self._map_error(exc, effective_timeout, streaming=True) from exc
+
+    @staticmethod
+    def _normalize_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Ensure assistant tool_call arguments are JSON strings for OpenAI."""
+        normalized: list[dict[str, Any]] = []
+        for msg in messages:
+            tool_calls = msg.get("tool_calls")
+            if msg.get("role") == "assistant" and tool_calls:
+                fixed_calls = []
+                for tc in tool_calls:
+                    fn = dict(tc.get("function") or {})
+                    args = fn.get("arguments")
+                    if isinstance(args, dict):
+                        fn["arguments"] = json.dumps(args)
+                    fixed_calls.append({**tc, "function": fn})
+                normalized.append({**msg, "tool_calls": fixed_calls})
+            else:
+                normalized.append(msg)
+        return normalized
+
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.0,
+        timeout_seconds: float | None = None,
+    ) -> LLMResponse:
+        """Send a multi-turn conversation with tool definitions to OpenAI."""
+        effective_timeout = self._resolve_timeout(timeout_seconds)
+        kwargs: dict[str, object] = {
+            "model": self.config.model,
+            "messages": self._normalize_tool_messages(messages),
+            "temperature": temperature,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        if timeout_seconds is not None:
+            kwargs["timeout"] = effective_timeout
+
+        try:
+            response = self._client.chat.completions.create(**kwargs)  # type: ignore[call-overload]
+        except (OpenAIError, TimeoutError) as exc:
+            raise self._map_error(exc, effective_timeout) from exc
+
+        if not response.choices:
+            raise LLMClientError("LLM returned no choices.")
+
+        message = response.choices[0].message
+        raw_tool_calls = getattr(message, "tool_calls", None) or []
+        tool_calls = [
+            ToolCall(
+                id=tc.id,
+                name=tc.function.name,
+                arguments=tc.function.arguments,
+            )
+            for tc in raw_tool_calls
+        ]
+        content = message.content or ""
+        input_tokens = response.usage.prompt_tokens if response.usage else None
+        output_tokens = response.usage.completion_tokens if response.usage else None
+        raw_total = getattr(response.usage, "total_tokens", None) if response.usage else None
+        total_tokens = self._compute_total_tokens(input_tokens, output_tokens, raw_total)
+        return LLMResponse(
+            content=content,
+            provider="openai",
+            model=response.model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            tool_calls=tool_calls,
+        )

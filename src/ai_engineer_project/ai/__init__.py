@@ -8,6 +8,7 @@ from ai_engineer_project.ai.client import (
     LLMRequestMetrics,
     LLMResponse,
     LLMTimeoutError,
+    ToolCall,
 )
 from ai_engineer_project.ai.config import LLMConfig
 from ai_engineer_project.ai.pricing import (
@@ -31,5 +32,6 @@ __all__ = [
     "LLMResponse",
     "LLMTimeoutError",
     "ModelPricing",
+    "ToolCall",
     "estimate_cost_usd",
 ]

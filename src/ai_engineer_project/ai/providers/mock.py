@@ -66,3 +66,25 @@ class MockProvider(BaseLLMProvider):
     ) -> Iterator[str]:
         self._resolve_timeout(timeout_seconds)
         yield from ("[mock] ", "fallback ", "response.")
+
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.0,
+        timeout_seconds: float | None = None,
+    ) -> LLMResponse:
+        self._resolve_timeout(timeout_seconds)
+        last_msg = messages[-1] if messages else {}
+        if last_msg.get("role") == "tool":
+            content = f"[mock] Result: {last_msg.get('content', '')}"
+        else:
+            content = "[mock] No tool call."
+        return LLMResponse(
+            content=content,
+            provider="mock",
+            model="mock",
+            input_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
+        )

@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterator
+from typing import Any
 
 import httpx
 from pydantic import BaseModel
@@ -14,6 +15,7 @@ from ai_engineer_project.ai.providers.base import (
     LLMRateLimitError,
     LLMResponse,
     LLMTimeoutError,
+    ToolCall,
 )
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
@@ -218,3 +220,82 @@ class OllamaProvider(BaseLLMProvider):
             raise LLMProviderError(
                 "LLM streaming response contained invalid JSON."
             ) from exc
+
+    @staticmethod
+    def _normalize_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Ensure assistant tool_call arguments are dicts for Ollama's /api/chat."""
+        normalized: list[dict[str, Any]] = []
+        for msg in messages:
+            tool_calls = msg.get("tool_calls")
+            if msg.get("role") == "assistant" and tool_calls:
+                fixed_calls = []
+                for tc in tool_calls:
+                    fn = dict(tc.get("function") or {})
+                    args = fn.get("arguments")
+                    if isinstance(args, str):
+                        try:
+                            fn["arguments"] = json.loads(args)
+                        except json.JSONDecodeError:
+                            fn["arguments"] = {}
+                    fixed_calls.append({**tc, "function": fn})
+                normalized.append({**msg, "tool_calls": fixed_calls})
+            else:
+                normalized.append(msg)
+        return normalized
+
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float = 0.0,
+        timeout_seconds: float | None = None,
+    ) -> LLMResponse:
+        """Send a multi-turn conversation with tool definitions to Ollama."""
+        effective_timeout = self._resolve_timeout(timeout_seconds)
+        payload: dict[str, object] = {
+            "model": self.config.model,
+            "messages": self._normalize_tool_messages(messages),
+            "stream": False,
+            "options": {"temperature": temperature},
+        }
+        if tools:
+            payload["tools"] = tools
+
+        try:
+            with httpx.Client(timeout=effective_timeout) as client:
+                response = client.post(
+                    f"{self._base_url}/api/chat",
+                    json=payload,
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+                data = response.json()
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise self._map_error(exc, effective_timeout) from exc
+        except ValueError as exc:
+            raise LLMProviderError("LLM provider returned invalid JSON payload.") from exc
+
+        message = data.get("message") or {}
+        raw_tool_calls = message.get("tool_calls") or []
+        tool_calls = [
+            ToolCall(
+                id=str(tc.get("id") or f"ollama_call_{idx}"),
+                name=tc["function"]["name"],
+                arguments=tc["function"]["arguments"],
+            )
+            for idx, tc in enumerate(raw_tool_calls)
+        ]
+        content = message.get("content") or ""
+        model_name = str(data.get("model") or self.config.model)
+        input_tokens = data.get("prompt_eval_count")
+        output_tokens = data.get("eval_count")
+        total_tokens = self._compute_total_tokens(input_tokens, output_tokens)
+        return LLMResponse(
+            content=content,
+            provider="ollama",
+            model=model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            tool_calls=tool_calls,
+        )
