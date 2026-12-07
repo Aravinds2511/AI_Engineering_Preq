@@ -2,10 +2,12 @@ from typing import Annotated, NoReturn
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlmodel import Session, select
 
 from ai_engineer_project.ai import (
+    CostReport,
     DocumentExtraction,
     LLMClient,
     LLMClientError,
@@ -247,3 +249,31 @@ def extract_document_data(
         )
     except LLMClientError as exc:
         _raise_ai_http_error(exc)
+
+
+@app.post("/ai/stream")
+async def stream_ai_response(
+    request: AIGenerateRequest,
+    llm_client: LLMClientDep,
+) -> StreamingResponse:
+    """Stream response chunks asynchronously from the configured LLM provider."""
+    temperature = 0.7 if request.temperature is None else request.temperature
+
+    async def chunk_generator():
+        try:
+            async for chunk in llm_client.astream(
+                prompt=request.prompt,
+                system_prompt=request.system_prompt,
+                temperature=temperature,
+            ):
+                yield chunk
+        except LLMClientError as exc:
+            _raise_ai_http_error(exc)
+
+    return StreamingResponse(chunk_generator(), media_type="text/plain")
+
+
+@app.get("/ai/cost-report", response_model=CostReport)
+def get_ai_cost_report(llm_client: LLMClientDep) -> CostReport:
+    """Return aggregated token, latency, and estimated cost metrics."""
+    return llm_client.get_cost_report()

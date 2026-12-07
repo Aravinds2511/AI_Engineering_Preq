@@ -1,11 +1,12 @@
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any, cast
 
 from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
+    AsyncOpenAI,
     AuthenticationError,
     InternalServerError,
     OpenAI,
@@ -39,6 +40,16 @@ class OpenAIProvider(BaseLLMProvider):
             base_url=self.config.base_url,
             timeout=self.config.timeout_seconds,
         )
+        self._async_client: AsyncOpenAI | None = None
+
+    def _get_async_client(self) -> AsyncOpenAI:
+        if self._async_client is None:
+            self._async_client = AsyncOpenAI(
+                api_key=self.config.api_key,
+                base_url=self.config.base_url,
+                timeout=self.config.timeout_seconds,
+            )
+        return self._async_client
 
     @staticmethod
     def _map_error(
@@ -83,16 +94,21 @@ class OpenAIProvider(BaseLLMProvider):
         temperature: float,
         response_format: dict[str, str] | None = None,
         timeout_seconds: float | None = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> tuple[str, str, int | None, int | None, int | None]:
         """Execute an OpenAI chat completion and extract normalized fields."""
         effective_timeout = self._resolve_timeout(timeout_seconds)
+        effective_model = model or self.config.model
         kwargs: dict[str, object] = {
-            "model": self.config.model,
+            "model": effective_model,
             "messages": messages,
             "temperature": temperature,
         }
         if response_format is not None:
             kwargs["response_format"] = response_format
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
         if timeout_seconds is not None:
             kwargs["timeout"] = effective_timeout
 
@@ -120,18 +136,43 @@ class OpenAIProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         """Send a prompt to OpenAI and return a normalized LLMResponse."""
         messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
-        content, model, input_tokens, output_tokens, total_tokens = self._create_completion(
+        return self.generate_messages(
             messages=messages,
             temperature=temperature,
             timeout_seconds=timeout_seconds,
+            model=model,
+            max_tokens=max_tokens,
+        )
+
+    def generate_messages(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        """Send a list of messages to OpenAI and return a normalized LLMResponse."""
+        content, resolved_model, input_tokens, output_tokens, total_tokens = (
+            self._create_completion(
+                messages=messages,
+                temperature=temperature,
+                timeout_seconds=timeout_seconds,
+                model=model,
+                max_tokens=max_tokens,
+            )
         )
         return LLMResponse(
             content=content,
             provider="openai",
-            model=model,
+            model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
@@ -144,6 +185,9 @@ class OpenAIProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.0,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> T:
         """Send a prompt, request JSON output, and validate with one repair retry."""
         combined_system = self._build_schema_system_prompt(
@@ -156,6 +200,8 @@ class OpenAIProvider(BaseLLMProvider):
             temperature=temperature,
             response_format={"type": "json_object"},
             timeout_seconds=timeout_seconds,
+            model=model,
+            max_tokens=max_tokens,
         )
 
         try:
@@ -171,6 +217,8 @@ class OpenAIProvider(BaseLLMProvider):
                 temperature=temperature,
                 response_format={"type": "json_object"},
                 timeout_seconds=timeout_seconds,
+                model=model,
+                max_tokens=max_tokens,
             )
             try:
                 return self._parse_and_validate(retry_content, response_schema)
@@ -185,27 +233,63 @@ class OpenAIProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> Iterator[str]:
         """Stream response text chunks from OpenAI as they arrive."""
         effective_timeout = self._resolve_timeout(timeout_seconds)
+        effective_model = model or self.config.model
         messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
+        kwargs: dict[str, object] = {
+            "model": effective_model,
+            "messages": cast(list[ChatCompletionMessageParam], messages),
+            "temperature": temperature,
+            "stream": True,
+        }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        if timeout_seconds is not None:
+            kwargs["timeout"] = effective_timeout
         try:
-            if timeout_seconds is not None:
-                stream = self._client.chat.completions.create(
-                    model=self.config.model,
-                    messages=cast(list[ChatCompletionMessageParam], messages),
-                    temperature=temperature,
-                    stream=True,
-                    timeout=effective_timeout,
-                )
-            else:
-                stream = self._client.chat.completions.create(
-                    model=self.config.model,
-                    messages=cast(list[ChatCompletionMessageParam], messages),
-                    temperature=temperature,
-                    stream=True,
-                )
+            stream = self._client.chat.completions.create(**kwargs)  # type: ignore[call-overload]
             for chunk in stream:
+                if not chunk.choices:
+                    continue
+                content = chunk.choices[0].delta.content
+                if content:
+                    yield content
+        except (OpenAIError, TimeoutError) as exc:
+            raise self._map_error(exc, effective_timeout, streaming=True) from exc
+
+    async def astream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        """Asynchronously stream response text chunks from OpenAI as they arrive."""
+        effective_timeout = self._resolve_timeout(timeout_seconds)
+        effective_model = model or self.config.model
+        messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
+        kwargs: dict[str, object] = {
+            "model": effective_model,
+            "messages": cast(list[ChatCompletionMessageParam], messages),
+            "temperature": temperature,
+            "stream": True,
+        }
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        if timeout_seconds is not None:
+            kwargs["timeout"] = effective_timeout
+        try:
+            client = self._get_async_client()
+            stream = await client.chat.completions.create(**kwargs)  # type: ignore[call-overload]
+            async for chunk in stream:
                 if not chunk.choices:
                     continue
                 content = chunk.choices[0].delta.content

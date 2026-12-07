@@ -617,6 +617,7 @@ def test_hanging_http_request_cancels_at_timeout() -> None:
             model="gpt-4o-mini",
             base_url=f"http://127.0.0.1:{port}/v1",
             timeout_seconds=0.1,
+            max_retries=0,
         )
         client = LLMClient(config=config)
         # Disable SDK retries so we measure a single request timeout cleanly.
@@ -1474,3 +1475,298 @@ def test_different_model_prices_are_applied_correctly(
     assert mini_resp.estimated_cost_usd == 0.45
     # gpt-4o: (1M * 2.50) / 1M + (500k * 10.00) / 1M = 2.50 + 5.00 = 7.50
     assert full_resp.estimated_cost_usd == 7.5
+
+
+def test_complete_with_llm_request_forwards_messages_model_and_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify LLMClient.complete() honors LLMRequest messages, model, and limits."""
+    from ai_engineer_project.ai import LLMMessage, LLMRequest, LLMRequestLimits
+
+    completion = SimpleNamespace(
+        model="gpt-4o",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Done"))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+    mock_create = MagicMock(return_value=completion)
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create = mock_create
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+        )
+    )
+    request = LLMRequest(
+        messages=[
+            LLMMessage(role="system", content="Be concise."),
+            LLMMessage(role="user", content="Say done."),
+        ],
+        model="gpt-4o",
+        limits=LLMRequestLimits(max_tokens=64, timeout_seconds=12.0, temperature=0.2),
+    )
+
+    response = client.complete(request)
+
+    assert response.content == "Done"
+    assert response.model == "gpt-4o"
+    assert response.request_id is not None
+    mock_create.assert_called_once_with(
+        model="gpt-4o",
+        messages=[
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "Say done."},
+        ],
+        temperature=0.2,
+        max_tokens=64,
+        timeout=12.0,
+    )
+
+
+def test_classify_and_summarize_return_typed_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify classify() and summarize() return validated Pydantic models and reject bad labels."""
+    from ai_engineer_project.ai import ClassificationResult, SummaryResult
+
+    classify_json = '{"label": "billing", "confidence": 0.92, "reasoning": "Mentions invoice."}'
+    summarize_json = '{"summary": "Short summary.", "key_points": ["Point 1", "Point 2"]}'
+    bad_label_json = '{"label": "unknown", "confidence": 0.5, "reasoning": "Unclear."}'
+
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = [
+        SimpleNamespace(
+            model="gpt-4o-mini",
+            choices=[SimpleNamespace(message=SimpleNamespace(content=classify_json))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=10),
+        ),
+        SimpleNamespace(
+            model="gpt-4o-mini",
+            choices=[SimpleNamespace(message=SimpleNamespace(content=summarize_json))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=10),
+        ),
+        SimpleNamespace(
+            model="gpt-4o-mini",
+            choices=[SimpleNamespace(message=SimpleNamespace(content=bad_label_json))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=10),
+        ),
+    ]
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+        )
+    )
+
+    cls_res = client.classify("Invoice #123 is overdue.", labels=["billing", "support"])
+    assert isinstance(cls_res, ClassificationResult)
+    assert cls_res.label == "billing"
+    assert cls_res.confidence == 0.92
+
+    sum_res = client.summarize("Long text here.", max_bullets=2)
+    assert isinstance(sum_res, SummaryResult)
+    assert sum_res.summary == "Short summary."
+    assert sum_res.key_points == ["Point 1", "Point 2"]
+
+    with pytest.raises(LLMClientError, match="invalid label"):
+        client.classify("Ambiguous text", labels=["billing", "support"])
+
+
+def test_retries_with_backoff_jitter_and_hard_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify transient errors retry with backoff+jitter up to max_retries, and auth errors do not."""
+    dummy_request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    dummy_response = httpx.Response(429, request=dummy_request)
+    rate_limit_err = RateLimitError(
+        message="rate limit", response=dummy_response, body=None
+    )
+    auth_response = httpx.Response(401, request=dummy_request)
+    auth_err = AuthenticationError(
+        message="bad key", response=auth_response, body=None
+    )
+    ok_completion = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Recovered"))],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5),
+    )
+
+    sleep_calls: list[float] = []
+    monkeypatch.setattr("ai_engineer_project.ai.client.time.sleep", sleep_calls.append)
+    monkeypatch.setattr("ai_engineer_project.ai.client.random.uniform", lambda _a, _b: 0.75)
+
+    mock_create = MagicMock(side_effect=[rate_limit_err, rate_limit_err, ok_completion])
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create = mock_create
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+            max_retries=2,
+            retry_base_delay_seconds=1.0,
+            retry_max_delay_seconds=4.0,
+        )
+    )
+
+    resp = client.generate("Retry me")
+    assert resp.content == "Recovered"
+    assert mock_create.call_count == 3
+    assert sleep_calls == [0.75, 1.5]
+
+    # Auth errors must never retry
+    mock_create.reset_mock()
+    mock_create.side_effect = auth_err
+    sleep_calls.clear()
+    with pytest.raises(LLMAuthenticationError):
+        client.generate("No retry")
+    assert mock_create.call_count == 1
+    assert sleep_calls == []
+
+
+def test_task_based_model_routing_selects_configured_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify task_models routes tasks to their configured model and falls back to default."""
+    mock_create = MagicMock(
+        return_value=SimpleNamespace(
+            model="gpt-4o",
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Routed"))],
+            usage=SimpleNamespace(prompt_tokens=3, completion_tokens=2),
+        )
+    )
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create = mock_create
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+            task_models={"summarize": "gpt-4o"},
+        )
+    )
+
+    client.generate("Summarize this", task="summarize")
+    assert mock_create.call_args_list[0].kwargs["model"] == "gpt-4o"
+
+    client.generate("Other task", task="unconfigured")
+    assert mock_create.call_args_list[1].kwargs["model"] == "gpt-4o-mini"
+
+
+def test_exact_match_cache_logging_and_cost_report(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify request_id logging, exact-match cache hit, and CostReport aggregation."""
+    completion = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Cached answer"))],
+        usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=500),
+    )
+    mock_create = MagicMock(return_value=completion)
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create = mock_create
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+            cache_enabled=True,
+        )
+    )
+
+    with caplog.at_level("INFO", logger="ai_engineer_project.ai"):
+        first = client.generate("What is 2+2?")
+        second = client.generate("What is 2+2?")
+
+    assert mock_create.call_count == 1
+    assert first.cache_hit is False
+    assert second.cache_hit is True
+    assert second.content == "Cached answer"
+    assert first.request_id is not None
+    assert second.request_id is not None
+    assert first.request_id != second.request_id
+    assert any(first.request_id in rec.message for rec in caplog.records)
+
+    report = client.get_cost_report()
+    assert report.total_requests == 2
+    assert report.successful_requests == 2
+    assert report.cache_hits == 1
+    assert "gpt-4o-mini" in report.by_model
+    assert "Requests: 2" in report.format_summary()
+
+
+def test_async_streaming_and_fastapi_stream_and_cost_report_routes() -> None:
+    """Verify astream() and FastAPI /ai/stream & /ai/cost-report endpoints."""
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from ai_engineer_project.main import app, get_llm_client
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="mock",
+            fallback_provider=None,
+            api_key="mock-key",
+            model="mock",
+        )
+    )
+
+    async def collect() -> list[str]:
+        return [chunk async for chunk in client.astream("Hello")]
+
+    chunks = asyncio.run(collect())
+    assert "".join(chunks) == "[mock] fallback response."
+
+    app.dependency_overrides[get_llm_client] = lambda: client
+    try:
+        api_client = TestClient(app)
+        stream_resp = api_client.post("/ai/stream", json={"prompt": "Hello"})
+        assert stream_resp.status_code == 200
+        assert stream_resp.text == "[mock] fallback response."
+
+        report_resp = api_client.get("/ai/cost-report")
+        assert report_resp.status_code == 200
+        payload = report_resp.json()
+        assert payload["total_requests"] >= 1
+    finally:
+        app.dependency_overrides.clear()

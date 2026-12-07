@@ -30,6 +30,22 @@ class LLMConfig(BaseSettings):
     model: str = Field(default="llama3.2:3b", min_length=1)
     base_url: str | None = None
     timeout_seconds: float = Field(default=30.0, gt=0)
+    max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=10,
+        description="Maximum retry attempts on transient provider failures.",
+    )
+    retry_base_delay_seconds: float = Field(default=0.5, ge=0.0)
+    retry_max_delay_seconds: float = Field(default=8.0, ge=0.0)
+    task_models: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional mapping from task name (e.g. 'classify') to model name.",
+    )
+    cache_enabled: bool = Field(
+        default=False,
+        description="Enable in-memory exact-match caching for deterministic tests/evals.",
+    )
     model_pricing: dict[str, ModelPricing] = Field(
         default_factory=lambda: dict(DEFAULT_MODEL_PRICING),
         description="Configurable per-model pricing in USD per 1M tokens.",

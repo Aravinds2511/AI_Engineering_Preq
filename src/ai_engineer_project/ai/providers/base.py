@@ -1,6 +1,6 @@
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -56,21 +56,28 @@ class LLMResponse(BaseModel):
         default=None,
         description="Estimated request cost in USD; actual provider billing may differ.",
     )
+    request_id: str | None = None
+    cache_hit: bool = False
     tool_calls: list[ToolCall] = Field(default_factory=list)
 
 
 class LLMRequestMetrics(BaseModel):
     """Latency, usage estimate, and provider metadata captured for an LLM request."""
 
+    request_id: str | None = None
     provider: str
     model: str
     started_at: float
     completed_at: float
     duration_ms: float
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
     estimated_cost_usd: float | None = Field(
         default=None,
         description="Estimated request cost in USD; actual provider billing may differ.",
     )
+    cache_hit: bool = False
     success: bool = True
 
 
@@ -170,8 +177,23 @@ class BaseLLMProvider(ABC):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         """Send a prompt and return a normalized LLMResponse."""
+
+    @abstractmethod
+    def generate_messages(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        """Send a list of role/content messages and return a normalized LLMResponse."""
 
     @abstractmethod
     def generate_structured[T: BaseModel](
@@ -181,6 +203,9 @@ class BaseLLMProvider(ABC):
         system_prompt: str | None = None,
         temperature: float = 0.0,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> T:
         """Send a prompt and return a validated Pydantic model instance."""
 
@@ -191,8 +216,24 @@ class BaseLLMProvider(ABC):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> Iterator[str]:
         """Stream response text chunks as they arrive."""
+
+    @abstractmethod
+    def astream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        """Asynchronously stream response text chunks as they arrive."""
 
     @abstractmethod
     def chat_with_tools(

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
@@ -75,14 +75,20 @@ class OllamaProvider(BaseLLMProvider):
         temperature: float,
         response_format: dict[str, object] | None = None,
         timeout_seconds: float | None = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> tuple[str, str, int | None, int | None, int | None]:
         """Execute a non-streaming /api/chat request against Ollama."""
         effective_timeout = self._resolve_timeout(timeout_seconds)
+        effective_model = model or self.config.model
+        options: dict[str, object] = {"temperature": temperature}
+        if max_tokens is not None:
+            options["num_predict"] = max_tokens
         payload: dict[str, object] = {
-            "model": self.config.model,
+            "model": effective_model,
             "messages": messages,
             "stream": False,
-            "options": {"temperature": temperature},
+            "options": options,
         }
         if response_format is not None:
             payload["format"] = response_format
@@ -118,18 +124,43 @@ class OllamaProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         """Send a prompt to Ollama and return a normalized LLMResponse."""
         messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
-        content, model, input_tokens, output_tokens, total_tokens = self._chat_request(
+        return self.generate_messages(
             messages=messages,
             temperature=temperature,
             timeout_seconds=timeout_seconds,
+            model=model,
+            max_tokens=max_tokens,
+        )
+
+    def generate_messages(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        """Send a list of messages to Ollama and return a normalized LLMResponse."""
+        content, resolved_model, input_tokens, output_tokens, total_tokens = (
+            self._chat_request(
+                messages=messages,
+                temperature=temperature,
+                timeout_seconds=timeout_seconds,
+                model=model,
+                max_tokens=max_tokens,
+            )
         )
         return LLMResponse(
             content=content,
             provider="ollama",
-            model=model,
+            model=resolved_model,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
@@ -142,6 +173,9 @@ class OllamaProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.0,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> T:
         """Send a prompt to Ollama with JSON schema format and validate with 1 repair retry."""
         combined_system = self._build_schema_system_prompt(
@@ -155,6 +189,8 @@ class OllamaProvider(BaseLLMProvider):
             temperature=temperature,
             response_format=schema_dict,
             timeout_seconds=timeout_seconds,
+            model=model,
+            max_tokens=max_tokens,
         )
 
         try:
@@ -170,6 +206,8 @@ class OllamaProvider(BaseLLMProvider):
                 temperature=temperature,
                 response_format=schema_dict,
                 timeout_seconds=timeout_seconds,
+                model=model,
+                max_tokens=max_tokens,
             )
             try:
                 return self._parse_and_validate(retry_content, response_schema)
@@ -184,15 +222,22 @@ class OllamaProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> Iterator[str]:
         """Stream response text chunks from Ollama's /api/chat endpoint."""
         effective_timeout = self._resolve_timeout(timeout_seconds)
+        effective_model = model or self.config.model
         messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
+        options: dict[str, object] = {"temperature": temperature}
+        if max_tokens is not None:
+            options["num_predict"] = max_tokens
         payload: dict[str, object] = {
-            "model": self.config.model,
+            "model": effective_model,
             "messages": messages,
             "stream": True,
-            "options": {"temperature": temperature},
+            "options": options,
         }
         try:
             with (
@@ -206,6 +251,56 @@ class OllamaProvider(BaseLLMProvider):
             ):
                 response.raise_for_status()
                 for line in response.iter_lines():
+                    if not line:
+                        continue
+                    data = json.loads(line)
+                    content = (data.get("message") or {}).get("content")
+                    if content:
+                        yield content
+                    if data.get("done") is True:
+                        break
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise self._map_error(exc, effective_timeout, streaming=True) from exc
+        except ValueError as exc:
+            raise LLMProviderError(
+                "LLM streaming response contained invalid JSON."
+            ) from exc
+
+    async def astream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        """Asynchronously stream response text chunks from Ollama's /api/chat endpoint."""
+        effective_timeout = self._resolve_timeout(timeout_seconds)
+        effective_model = model or self.config.model
+        messages = self._build_messages(prompt=prompt, system_prompt=system_prompt)
+        options: dict[str, object] = {"temperature": temperature}
+        if max_tokens is not None:
+            options["num_predict"] = max_tokens
+        payload: dict[str, object] = {
+            "model": effective_model,
+            "messages": messages,
+            "stream": True,
+            "options": options,
+        }
+        try:
+            async with (
+                httpx.AsyncClient(timeout=effective_timeout) as client,
+                client.stream(
+                    "POST",
+                    f"{self._base_url}/api/chat",
+                    json=payload,
+                    headers=self._headers(),
+                ) as response,
+            ):
+                response.raise_for_status()
+                async for line in response.aiter_lines():
                     if not line:
                         continue
                     data = json.loads(line)

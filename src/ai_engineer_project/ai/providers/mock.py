@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from pydantic import BaseModel
@@ -15,12 +15,35 @@ class MockProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         self._resolve_timeout(timeout_seconds)
         return LLMResponse(
             content=f"[mock] {prompt}",
             provider="mock",
-            model="mock",
+            model=model or "mock",
+            input_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
+        )
+
+    def generate_messages(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        self._resolve_timeout(timeout_seconds)
+        last_content = messages[-1]["content"] if messages else ""
+        return LLMResponse(
+            content=f"[mock] {last_content}",
+            provider="mock",
+            model=model or "mock",
             input_tokens=0,
             output_tokens=0,
             total_tokens=0,
@@ -33,6 +56,9 @@ class MockProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.0,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> T:
         self._resolve_timeout(timeout_seconds)
         schema = response_schema.model_json_schema()
@@ -63,9 +89,26 @@ class MockProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.7,
         timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
     ) -> Iterator[str]:
         self._resolve_timeout(timeout_seconds)
         yield from ("[mock] ", "fallback ", "response.")
+
+    async def astream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        self._resolve_timeout(timeout_seconds)
+        for chunk in ("[mock] ", "fallback ", "response."):
+            yield chunk
 
     def chat_with_tools(
         self,
