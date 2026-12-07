@@ -1,4 +1,4 @@
-from ai_engineer_project.agent.agent import Agent
+from ai_engineer_project.agent.agent import Agent, AgentObservation, AgentState
 from ai_engineer_project.agent.tools import (
     DOCUMENTS,
     BaseTool,
@@ -14,6 +14,8 @@ from ai_engineer_project.agent.tools import (
 __all__ = [
     "DOCUMENTS",
     "Agent",
+    "AgentObservation",
+    "AgentState",
     "BaseTool",
     "CalculatorArgs",
     "CalculatorTool",

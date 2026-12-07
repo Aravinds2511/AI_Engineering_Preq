@@ -576,3 +576,74 @@ def test_agent_handles_tool_timeout_and_runtime_error_without_crashing(
     assert len(agent.last_tool_calls) == 2
     assert "timed out after 0.05 seconds" in agent.last_tool_calls[0]["result"]["error"]
     assert agent.last_tool_calls[1]["result"] == {"error": "Tool 'broken_tool' failed: boom"}
+
+
+
+def test_agent_inspectable_state_tracks_goal_messages_and_observations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_completion = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        SimpleNamespace(
+                            id="call_calc",
+                            function=SimpleNamespace(
+                                name="calculator",
+                                arguments='{"operation": "add", "a": 4, "b": 5}',
+                            ),
+                        )
+                    ],
+                )
+            )
+        ],
+        usage=None,
+    )
+    second_completion = SimpleNamespace(
+        model="gpt-4o-mini",
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content="The sum is 9.",
+                    tool_calls=None,
+                )
+            )
+        ],
+        usage=None,
+    )
+    mock_openai_instance = MagicMock()
+    mock_openai_instance.chat.completions.create.side_effect = [
+        first_completion,
+        second_completion,
+    ]
+    monkeypatch.setattr(
+        "ai_engineer_project.ai.providers.openai.OpenAI",
+        MagicMock(return_value=mock_openai_instance),
+    )
+
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="openai",
+            fallback_provider=None,
+            api_key="test-key",
+            model="gpt-4o-mini",
+        )
+    )
+    agent = Agent(llm_client=client)
+    state = agent.run_with_state("What is 4 + 5?")
+
+    assert agent.last_state is state
+    assert state.goal == "What is 4 + 5?"
+    assert state.stop_reason == "completed"
+    assert state.final_answer == "The sum is 9."
+    assert state.iterations == 2
+    assert state.tool_calls_made == 1
+    assert len(state.observations) == 1
+    assert state.observations[0].tool_name == "calculator"
+    assert state.observations[0].output == {"result": 9.0}
+    assert state.observations[0].error is None
+    assert state.messages[-1] == {"role": "assistant", "content": "The sum is 9."}
