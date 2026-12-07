@@ -14,16 +14,24 @@ src/ai_engineer_project/
 ├── models.py                # SQLModel tables & Pydantic schemas (Document*, User*, Token)
 ├── database.py              # PostgreSQL engine & per-request Session dependency
 ├── security.py              # Argon2 password hashing & PyJWT access tokens
+├── agent/
+│   ├── __init__.py          # Agent & tool exports
+│   ├── agent.py             # Tool-calling Agent loop + inspectable AgentState
+│   └── tools/               # BaseTool, CalculatorTool, LookupTool
 └── ai/
     ├── __init__.py          # Public AI package exports
+    ├── cache.py             # Thread-safe ExactMatchCache (SHA-256 canonical keys)
+    ├── client.py            # LLMClient: retries, routing, fallback, streaming, metrics
     ├── config.py            # LLMConfig (pydantic-settings) from .env / environment
+    ├── context.py           # ConversationStore, HistoryWindow, priority budget, summarizer
     ├── pricing.py           # ModelPricing, DEFAULT_MODEL_PRICING, estimate_cost_usd()
-    ├── schemas.py           # AIGenerateRequest & DocumentExtraction schemas
-    ├── client.py            # LLMClient: provider selection, fallback, metrics & cost tracking
+    ├── prompts.py           # PromptTemplate & PromptRegistry (versioned templates)
+    ├── reporting.py         # CostReport & ModelCostSummary aggregation
+    ├── schemas.py           # LLMRequest, ClassificationResult, SummaryResult, DocumentExtraction
     └── providers/
         ├── base.py          # BaseLLMProvider ABC, LLMResponse, LLMRequestMetrics, exceptions
-        ├── ollama.py        # OllamaProvider (native /api/chat via httpx)
-        ├── openai.py        # OpenAIProvider (openai SDK)
+        ├── ollama.py        # OllamaProvider (native /api/chat + async streaming via httpx)
+        ├── openai.py        # OpenAIProvider (sync & async openai SDK)
         └── mock.py          # MockProvider (deterministic offline fallback)
 ```
 
@@ -33,7 +41,9 @@ src/ai_engineer_project/
 * **Auth**: `POST /auth/register`, `POST /auth/login`, `GET /users/me` (Bearer JWT)
 * **AI Gateway** (provider-agnostic via `get_llm_client` dependency):
   * `POST /ai/generate` → returns `LLMResponse`
+  * `POST /ai/stream` → streams response text incrementally (`text/plain`)
   * `POST /ai/extract` → returns validated `DocumentExtraction`
+  * `GET /ai/cost-report` → returns aggregated `CostReport` across requests
 
 ---
 
@@ -128,9 +138,37 @@ Fallback triggers **only** on temporary failures (`LLMTimeoutError`, `LLMConnect
 
   Returns `None` if token counts are unavailable or the model is not in `model_pricing`.
 
+### Model Pricing & Cost Table (`DEFAULT_MODEL_PRICING`)
+
+| Model | Provider | Input Price ($ / 1M tokens) | Output Price ($ / 1M tokens) |
+| :--- | :--- | ---: | ---: |
+| `gpt-4o-mini` | OpenAI | \$0.15 | \$0.60 |
+| `gpt-4.1-mini` | OpenAI | \$0.40 | \$1.60 |
+| `gpt-4.1` | OpenAI | \$2.00 | \$8.00 |
+| `gpt-4o` | OpenAI | \$2.50 | \$10.00 |
+| `llama3.2:3b` / `1b`, `qwen2.5:3b`, `gemma2:2b` | Ollama (local) | \$0.00 | \$0.00 |
+| `mock` | Mock (offline) | \$0.00 | \$0.00 |
+
+### Example 3-Call Workflow Cost Estimate (`gpt-4o-mini` + `gpt-4o`)
+
+| Workflow Step | Task / Route | Model | Input Tokens | Output Tokens | Estimated Cost (USD) |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| 1. Classify intent | `client.classify()` | `gpt-4o-mini` | 400 | 40 | \$0.000084 |
+| 2. Summarize context | `client.summarize()` | `gpt-4o-mini` | 1,200 | 180 | \$0.000288 |
+| 3. Final synthesis | `client.complete()` | `gpt-4o` | 1,500 | 350 | \$0.007250 |
+| **Total per task** | **3 calls** | **Routed** | **3,100** | **570** | **\$0.007622** |
+
 ---
 
-## 8. Installation & Testing Instructions
+## 8. Prompts, Context Engineering & Tool-Calling Agent
+
+* **Versioned Prompt Templates** (`ai/prompts.py`): `PromptRegistry` stores versioned templates (`qa`, `classify`, `summarize`, `conversation_summary`); `prompt_name` and `prompt_version` are propagated to `LLMResponse`, `LLMRequestMetrics`, and structured logs.
+* **Context Engineering** (`ai/context.py`): `InMemoryConversationStore` / `JsonFileConversationStore`, `apply_history_window()`, `select_context_by_priority()` (token-budgeted selection), and `ConversationSummarizer`. See [`docs/context_engineering_experiment.md`](docs/context_engineering_experiment.md) and [`scripts/context_experiment.py`](scripts/context_experiment.py).
+* **Tool-Calling Agent** (`agent/agent.py`): Framework-free `Agent` loop with `CalculatorTool`, `LookupTool`, `max_tool_calls`, `max_iterations`, `tool_timeout_seconds`, and inspectable `AgentState` (`goal`, `messages`, `observations`, `stop_reason`). See [`docs/agent_loop_trace.md`](docs/agent_loop_trace.md).
+
+---
+
+## 9. Installation & Testing Instructions
 
 ### Prerequisites
 * Python `>= 3.14`
@@ -159,8 +197,8 @@ uv run uvicorn ai_engineer_project.main:app --reload
 uv run ruff check .
 uv run mypy src
 
-# Offline unit tests (mocked LLM providers + in-memory SQLite auth; no Postgres or live API keys needed)
-uv run pytest tests/test_ai_client.py tests/test_auth.py -v
+# Offline unit tests (mocked LLM providers + agent tools + in-memory SQLite auth; no Postgres or live API keys needed)
+uv run pytest tests/test_ai_client.py tests/test_auth.py tests/test_agent_tools.py -v
 
 # Full test suite (requires running PostgreSQL for tests/test_api.py)
 uv run pytest -v
