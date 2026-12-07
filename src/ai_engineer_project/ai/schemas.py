@@ -25,6 +25,8 @@ class LLMRequest(BaseModel):
     model: str | None = Field(default=None, min_length=1)
     limits: LLMRequestLimits = Field(default_factory=LLMRequestLimits)
     task: str | None = Field(default=None, min_length=1)
+    prompt_name: str | None = Field(default=None, min_length=1)
+    prompt_version: str | None = Field(default=None, min_length=1)
 
 
 class ClassificationResult(BaseModel):

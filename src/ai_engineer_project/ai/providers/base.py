@@ -57,6 +57,8 @@ class LLMResponse(BaseModel):
         description="Estimated request cost in USD; actual provider billing may differ.",
     )
     request_id: str | None = None
+    prompt_name: str | None = None
+    prompt_version: str | None = None
     cache_hit: bool = False
     tool_calls: list[ToolCall] = Field(default_factory=list)
 
@@ -65,6 +67,8 @@ class LLMRequestMetrics(BaseModel):
     """Latency, usage estimate, and provider metadata captured for an LLM request."""
 
     request_id: str | None = None
+    prompt_name: str | None = None
+    prompt_version: str | None = None
     provider: str
     model: str
     started_at: float

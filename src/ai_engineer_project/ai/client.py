@@ -161,11 +161,15 @@ class LLMClient:
         total_tokens: int | None = None,
         estimated_cost_usd: float | None = None,
         cache_hit: bool = False,
+        prompt_name: str | None = None,
+        prompt_version: str | None = None,
     ) -> LLMRequestMetrics:
         completed_at = time.perf_counter()
         duration_ms = round((completed_at - started_at) * 1000, 3)
         metrics = LLMRequestMetrics(
             request_id=request_id,
+            prompt_name=prompt_name,
+            prompt_version=prompt_version,
             provider=provider,
             model=model,
             started_at=started_at,
@@ -182,18 +186,23 @@ class LLMClient:
         self.metrics_history.append(metrics)
         logger.info(
             "llm_request request_id=%s provider=%s model=%s success=%s "
-            "cache_hit=%s duration_ms=%.3f input_tokens=%s output_tokens=%s estimated_cost_usd=%s",
+            "cache_hit=%s prompt_name=%s prompt_version=%s duration_ms=%.3f "
+            "input_tokens=%s output_tokens=%s estimated_cost_usd=%s",
             request_id,
             provider,
             model,
             success,
             cache_hit,
+            prompt_name,
+            prompt_version,
             duration_ms,
             input_tokens,
             output_tokens,
             estimated_cost_usd,
             extra={
                 "request_id": request_id,
+                "prompt_name": prompt_name,
+                "prompt_version": prompt_version,
                 "provider": provider,
                 "model": model,
                 "success": success,
@@ -225,6 +234,8 @@ class LLMClient:
         request_id: str,
         *,
         cache_hit: bool = False,
+        prompt_name: str | None = None,
+        prompt_version: str | None = None,
     ) -> LLMResponse:
         estimated_cost_usd = (
             0.0
@@ -247,10 +258,14 @@ class LLMClient:
             total_tokens=response.total_tokens,
             estimated_cost_usd=estimated_cost_usd,
             cache_hit=cache_hit,
+            prompt_name=prompt_name,
+            prompt_version=prompt_version,
         )
         return response.model_copy(
             update={
                 "request_id": request_id,
+                "prompt_name": prompt_name,
+                "prompt_version": prompt_version,
                 "started_at": metrics.started_at,
                 "completed_at": metrics.completed_at,
                 "duration_ms": metrics.duration_ms,
@@ -269,6 +284,8 @@ class LLMClient:
         model: str | None = None,
         max_tokens: int | None = None,
         task: str | None = None,
+        prompt_name: str | None = None,
+        prompt_version: str | None = None,
     ) -> LLMResponse:
         """Send a prompt to the primary provider with retries, fallback, and optional cache."""
         request_id = uuid.uuid4().hex
@@ -291,7 +308,12 @@ class LLMClient:
             cached = self._cache.get(cache_key)
             if cached is not None:
                 return self._finalize_response(
-                    cached, started_at, request_id, cache_hit=True
+                    cached,
+                    started_at,
+                    request_id,
+                    cache_hit=True,
+                    prompt_name=prompt_name,
+                    prompt_version=prompt_version,
                 )
 
         used_fallback = False
@@ -328,10 +350,18 @@ class LLMClient:
                 model=self._model_name(used_fallback, resolved_model),
                 started_at=started_at,
                 success=False,
+                prompt_name=prompt_name,
+                prompt_version=prompt_version,
             )
             raise
 
-        finalized = self._finalize_response(response, started_at, request_id)
+        finalized = self._finalize_response(
+            response,
+            started_at,
+            request_id,
+            prompt_name=prompt_name,
+            prompt_version=prompt_version,
+        )
         if self._cache is not None and cache_key is not None and not used_fallback:
             self._cache.set(cache_key, finalized)
         return finalized
@@ -356,7 +386,12 @@ class LLMClient:
             cached = self._cache.get(cache_key)
             if cached is not None:
                 return self._finalize_response(
-                    cached, started_at, request_id, cache_hit=True
+                    cached,
+                    started_at,
+                    request_id,
+                    cache_hit=True,
+                    prompt_name=request.prompt_name,
+                    prompt_version=request.prompt_version,
                 )
 
         used_fallback = False
@@ -391,13 +426,46 @@ class LLMClient:
                 model=self._model_name(used_fallback, resolved_model),
                 started_at=started_at,
                 success=False,
+                prompt_name=request.prompt_name,
+                prompt_version=request.prompt_version,
             )
             raise
 
-        finalized = self._finalize_response(response, started_at, request_id)
+        finalized = self._finalize_response(
+            response,
+            started_at,
+            request_id,
+            prompt_name=request.prompt_name,
+            prompt_version=request.prompt_version,
+        )
         if self._cache is not None and cache_key is not None and not used_fallback:
             self._cache.set(cache_key, finalized)
         return finalized
+
+    def complete_template(
+        self,
+        template: Any,
+        *,
+        variables: dict[str, object] | None = None,
+        temperature: float = 0.7,
+        timeout_seconds: float | None = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+    ) -> LLMResponse:
+        """Render a PromptTemplate and execute it while logging template provenance."""
+        rendered = template.render(**(variables or {}))
+        return self.generate(
+            prompt=rendered.prompt,
+            system_prompt=rendered.system_prompt,
+            temperature=temperature,
+            timeout_seconds=timeout_seconds,
+            model=model,
+            max_tokens=max_tokens,
+            task=task,
+            prompt_name=rendered.prompt_name,
+            prompt_version=rendered.prompt_version,
+        )
 
     def chat_with_tools(
         self,
@@ -455,6 +523,8 @@ class LLMClient:
         model: str | None = None,
         max_tokens: int | None = None,
         task: str | None = None,
+        prompt_name: str | None = None,
+        prompt_version: str | None = None,
     ) -> T:
         """Send a prompt for structured output, with retries and fallback on transient errors."""
         request_id = uuid.uuid4().hex
@@ -496,6 +566,8 @@ class LLMClient:
                 model=self._model_name(used_fallback, resolved_model),
                 started_at=started_at,
                 success=False,
+                prompt_name=prompt_name,
+                prompt_version=prompt_version,
             )
             raise
 
@@ -505,6 +577,8 @@ class LLMClient:
             model=self._model_name(used_fallback, resolved_model),
             started_at=started_at,
             success=True,
+            prompt_name=prompt_name,
+            prompt_version=prompt_version,
         )
         return result
 
@@ -541,6 +615,8 @@ class LLMClient:
             timeout_seconds=timeout_seconds,
             model=model,
             task="classify",
+            prompt_name="classify",
+            prompt_version="1.0",
         )
         if result.label not in cleaned_labels:
             raise LLMClientError(
@@ -579,6 +655,8 @@ class LLMClient:
             timeout_seconds=timeout_seconds,
             model=model,
             task="summarize",
+            prompt_name="summarize",
+            prompt_version="1.0",
         )
 
     def stream(

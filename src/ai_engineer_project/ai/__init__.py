@@ -12,10 +12,30 @@ from ai_engineer_project.ai.client import (
     ToolCall,
 )
 from ai_engineer_project.ai.config import LLMConfig
+from ai_engineer_project.ai.context import (
+    ContextItem,
+    ContextPriority,
+    ContextSelectionResult,
+    ConversationStore,
+    ConversationSummarizer,
+    ConversationTurn,
+    InMemoryConversationStore,
+    JsonFileConversationStore,
+    apply_history_window,
+    estimate_message_tokens,
+    estimate_messages_tokens,
+    estimate_text_tokens,
+    select_context_by_priority,
+)
 from ai_engineer_project.ai.pricing import (
     DEFAULT_MODEL_PRICING,
     ModelPricing,
     estimate_cost_usd,
+)
+from ai_engineer_project.ai.prompts import (
+    PromptRegistry,
+    PromptTemplate,
+    RenderedPrompt,
 )
 from ai_engineer_project.ai.reporting import CostReport, ModelCostSummary
 from ai_engineer_project.ai.schemas import (
@@ -30,9 +50,17 @@ from ai_engineer_project.ai.schemas import (
 __all__ = [
     "DEFAULT_MODEL_PRICING",
     "ClassificationResult",
+    "ContextItem",
+    "ContextPriority",
+    "ContextSelectionResult",
+    "ConversationStore",
+    "ConversationSummarizer",
+    "ConversationTurn",
     "CostReport",
     "DocumentExtraction",
     "ExactMatchCache",
+    "InMemoryConversationStore",
+    "JsonFileConversationStore",
     "LLMAuthenticationError",
     "LLMClient",
     "LLMClientError",
@@ -48,7 +76,15 @@ __all__ = [
     "LLMTimeoutError",
     "ModelCostSummary",
     "ModelPricing",
+    "PromptRegistry",
+    "PromptTemplate",
+    "RenderedPrompt",
     "SummaryResult",
     "ToolCall",
+    "apply_history_window",
     "estimate_cost_usd",
+    "estimate_message_tokens",
+    "estimate_messages_tokens",
+    "estimate_text_tokens",
+    "select_context_by_priority",
 ]
