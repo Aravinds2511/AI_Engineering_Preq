@@ -46,7 +46,14 @@ def test_prompt_registry_versions_and_rendering() -> None:
 
 
 def test_complete_template_logs_prompt_version(caplog: pytest.LogCaptureFixture) -> None:
-    client = LLMClient(config=LLMConfig(provider="mock", model="mock"))
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="mock",
+            api_key="mock",
+            model="mock",
+        )
+    )
     template = PromptRegistry().get("qa", version="1.0")
 
     with caplog.at_level(logging.INFO, logger="ai_engineer_project.ai"):
@@ -127,7 +134,14 @@ def test_select_context_by_priority_respects_budget_and_order() -> None:
 
 
 def test_conversation_summarizer_compresses_older_turns() -> None:
-    client = LLMClient(config=LLMConfig(provider="mock", model="mock"))
+    client = LLMClient(
+        config=LLMConfig(
+            _env_file=None,  # type: ignore[call-arg]
+            provider="mock",
+            api_key="mock",
+            model="mock",
+        )
+    )
     summarizer = ConversationSummarizer(client)
     turns = [
         LLMMessage(role="user", content="Goal: deploy Postgres 16"),
